@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ImageOff } from 'lucide-react';
 import { useCivic } from '../context/CivicContext';
+import { sanitizeImageUrl } from '../lib/civicLogic';
 
 interface CivicPhotoProps {
   src: string;
@@ -11,24 +12,28 @@ interface CivicPhotoProps {
 
 export function CivicPhoto({ src, alt, className = 'w-full h-48 object-cover', fallbackLabel }: CivicPhotoProps) {
   const { resolveMediaUrl } = useCivic();
-  const [resolvedSrc, setResolvedSrc] = useState<string>(src.startsWith('media:') ? '' : src);
+  const safeInitial = src && !src.startsWith('media:') ? sanitizeImageUrl(src) || '' : '';
+  const [resolvedSrc, setResolvedSrc] = useState<string>(safeInitial);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     let active = true;
     setFailed(false);
-    if (!src) {
+    const sanitized = sanitizeImageUrl(src);
+    if (!sanitized) {
       setResolvedSrc('');
+      if (src) setFailed(true);
       return;
     }
-    if (!src.startsWith('media:')) {
-      setResolvedSrc(src);
+    if (!sanitized.startsWith('media:')) {
+      setResolvedSrc(sanitized);
       return;
     }
-    void resolveMediaUrl(src).then((url) => {
+    void resolveMediaUrl(sanitized).then((url) => {
       if (active) {
-        if (url) {
-          setResolvedSrc(url);
+        const safeResolved = sanitizeImageUrl(url);
+        if (safeResolved) {
+          setResolvedSrc(safeResolved);
         } else {
           setFailed(true);
         }

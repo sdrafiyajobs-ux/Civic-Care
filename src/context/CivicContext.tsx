@@ -20,8 +20,6 @@ import {
   AppPortalView,
   BLUEPRINT_LIMITS,
   BOOTSTRAPPED_ADMIN_EMAIL,
-  CATEGORY_DEFAULT_PRIORITY,
-  CATEGORY_TO_DEPARTMENT,
   CivicNotification,
   Complaint,
   ComplaintPriority,
@@ -43,7 +41,13 @@ import {
   SAMPLE_USERS,
 } from '../lib/sampleData';
 import { TRANSLATIONS, TranslationBundle } from '../i18n/translations';
-import { distanceMeters } from '../lib/imageUtils';
+import {
+  findNearbyDuplicate,
+  hasValidResolutionProof,
+  resolveCategoryRouting,
+  sanitizeImageUrl,
+  validateComplaintDraft,
+} from '../lib/civicLogic';
 
 export interface CreateComplaintInput {
   title: string;
@@ -194,6 +198,11 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
     }
     toastTimerRef.current = window.setTimeout(() => setToastMessage(null), 4200);
   }, []);
+
+  // Keep HTML document lang attribute synchronized for assistive technologies
+  useEffect(() => {
+    document.documentElement.lang = language;
+  }, [language]);
 
   const setLanguage = useCallback(
     (lang: LanguageCode) => {
@@ -657,27 +666,27 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
 
   const submitComplaint = useCallback(
     async (input: CreateComplaintInput): Promise<Complaint> => {
-      const complaintId = generateComplaintId();
-      const autoDept = CATEGORY_TO_DEPARTMENT[input.category];
-      const autoPriority = CATEGORY_DEFAULT_PRIORITY[input.category];
-      const dueHours = autoPriority === 'urgent' ? 24 : autoPriority === 'high' ? 48 : 72;
-      const dueAtMs = Date.now() + dueHours * 3600 * 1000;
+      const validation = validateComplaintDraft(input);
+      if (!validation.valid) {
+        const firstError = Object.values(validation.errors)[0] || 'Invalid complaint submission.';
+        throw new Error(firstError);
+      }
 
-      // Automation: Check nearby open complaints of the same category (within 250m)
-      const nearbyDuplicate = complaints.some(
-        (existing) =>
-          existing.category === input.category &&
-          existing.status !== 'verified_closed' &&
-          distanceMeters(
-            { lat: existing.latitude, lng: existing.longitude },
-            { lat: input.latitude, lng: input.longitude }
-          ) <= 250
+      const complaintId = generateComplaintId();
+      const { department: autoDept, priority: autoPriority, dueAtMs } = resolveCategoryRouting(input.category);
+
+      const nearbyDuplicate = Boolean(
+        findNearbyDuplicate(complaints, input.category, { lat: input.latitude, lng: input.longitude }, 250)
       );
 
       const cleanTitle = clampText(input.title, BLUEPRINT_LIMITS.TITLE_MAX);
       const cleanDesc = clampText(input.description, BLUEPRINT_LIMITS.DESCRIPTION_MAX);
       const cleanLocation = clampText(input.location, BLUEPRINT_LIMITS.LOCATION_MAX);
       const cleanArea = clampText(input.area, BLUEPRINT_LIMITS.AREA_MAX);
+      const safePhotos = input.photoDataUrls
+        .map((url) => sanitizeImageUrl(url))
+        .filter((url): url is string => Boolean(url))
+        .slice(0, BLUEPRINT_LIMITS.IMAGE_LIST_MAX);
 
       if (isSandboxMode) {
         const actorId = currentActorProfile?.userId || 'demo_citizen_1';
@@ -690,7 +699,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
           category: input.category,
           title: cleanTitle,
           description: cleanDesc,
-          imageUrls: input.photoDataUrls.slice(0, 3),
+          imageUrls: safePhotos,
           location: cleanLocation,
           area: cleanArea,
           latitude: input.latitude,
@@ -883,15 +892,17 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
       const target = complaints.find((c) => c.complaintId === input.complaintId);
       if (!target) throw new Error('Complaint not found.');
 
-      if (input.status === 'resolved') {
-        const hasExistingProof = target.resolutionImages.length > 0;
-        const hasNewProof = (input.resolutionPhotoDataUrls?.length || 0) > 0;
-        const hasDesc = (input.resolutionDescription || target.resolutionDescription).trim().length >= 10;
-        if (!hasExistingProof && !hasNewProof && !hasDesc) {
-          throw new Error(
-            'Verified Closure Policy: Please upload an after-resolution photo or provide a detailed resolution summary (min 10 chars).'
-          );
-        }
+      if (
+        input.status === 'resolved' &&
+        !hasValidResolutionProof({
+          existingImages: target.resolutionImages,
+          newImages: input.resolutionPhotoDataUrls,
+          description: input.resolutionDescription ?? target.resolutionDescription,
+        })
+      ) {
+        throw new Error(
+          'Verified Closure Policy: Please upload an after-resolution photo or provide a detailed resolution summary (min 10 chars).'
+        );
       }
 
       const actorName = currentActorProfile?.name || 'Municipal Staff';

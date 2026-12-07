@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { Building2, Shield, User, X } from 'lucide-react';
 import { useCivic } from '../context/CivicContext';
 import { AppPortalView } from '../types/civic';
@@ -11,6 +11,24 @@ interface AuthModalProps {
 
 export function AuthModal({ open, targetPortal, onClose }: AuthModalProps) {
   const { t, signInWithGoogle, enterSandboxMode, authError, isSignedIn, effectiveRole } = useCivic();
+  const primaryButtonRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const prevFocused = document.activeElement as HTMLElement | null;
+    primaryButtonRef.current?.focus();
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      prevFocused?.focus();
+    };
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -25,12 +43,16 @@ export function AuthModal({ open, targetPortal, onClose }: AuthModalProps) {
       role="dialog"
       aria-modal="true"
       aria-labelledby="auth-modal-title"
+      aria-describedby="auth-modal-desc"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <div className="bg-white border border-slate-200 rounded-2xl max-w-lg w-full p-6 sm:p-8 relative">
         <button
           type="button"
           onClick={onClose}
-          className="absolute top-5 right-5 p-2 rounded-lg text-slate-500 hover:bg-slate-100"
+          className="absolute top-5 right-5 p-2 rounded-lg text-slate-500 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F5132]"
           aria-label="Close sign in dialog"
         >
           <X className="w-5 h-5" />
@@ -41,7 +63,7 @@ export function AuthModal({ open, targetPortal, onClose }: AuthModalProps) {
           <h2 id="auth-modal-title" className="text-2xl font-bold text-slate-900">
             Sign in to connect with Cloud Firestore
           </h2>
-          <p className="text-sm text-slate-600 mt-1.5 leading-relaxed">
+          <p id="auth-modal-desc" className="text-sm text-slate-600 mt-1.5 leading-relaxed">
             Authenticate with Google to submit persistent reports, upload proof photos, and receive real-time status updates.
           </p>
         </div>
@@ -59,9 +81,10 @@ export function AuthModal({ open, targetPortal, onClose }: AuthModalProps) {
         )}
 
         <button
+          ref={primaryButtonRef}
           type="button"
           onClick={handleGoogleSignIn}
-          className="w-full py-3 px-4 rounded-xl bg-[#0F5132] text-white text-sm font-semibold hover:bg-[#0B3D25] transition-colors flex items-center justify-center gap-2.5"
+          className="w-full py-3 px-4 rounded-xl bg-[#0F5132] text-white text-sm font-semibold hover:bg-[#0B3D25] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#0F5132] transition-colors flex items-center justify-center gap-2.5"
         >
           <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
             <path

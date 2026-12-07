@@ -23,7 +23,8 @@ import {
   LanguageCode,
 } from '../types/civic';
 import { DEFAULT_CITY_CENTER } from '../lib/sampleData';
-import { compressImageFile, distanceMeters } from '../lib/imageUtils';
+import { compressImageFile } from '../lib/imageUtils';
+import { findNearbyDuplicate } from '../lib/civicLogic';
 import { CivicMap } from './CivicMap';
 import { ComplaintTimeline } from './ComplaintTimeline';
 import { CivicPhoto } from './CivicPhoto';
@@ -124,14 +125,10 @@ export function CitizenPortal({ initialTab = 'my_complaints' }: CitizenPortalPro
   const unreadNotifCount = notifications.filter((n) => !n.isRead).length;
 
   // Duplicate proximity alert while reporting
-  const potentialDuplicate = useMemo(() => {
-    return complaints.find(
-      (c) =>
-        c.category === category &&
-        c.status !== 'verified_closed' &&
-        distanceMeters({ lat: c.latitude, lng: c.longitude }, coords) <= 250
-    );
-  }, [complaints, category, coords]);
+  const potentialDuplicate = useMemo(
+    () => findNearbyDuplicate(complaints, category, coords, 250),
+    [complaints, category, coords]
+  );
 
   const handleDetectGps = () => {
     if (!navigator.geolocation) {
@@ -262,7 +259,11 @@ export function CitizenPortal({ initialTab = 'my_complaints' }: CitizenPortalPro
       </div>
 
       {/* Segmented Navigation Tabs */}
-      <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-100 rounded-xl w-fit">
+      <div
+        role="tablist"
+        aria-label="Citizen portal sections"
+        className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-100 rounded-xl w-fit"
+      >
         {(
           [
             { id: 'my_complaints', label: t.myComplaints, icon: ListChecks, count: myComplaints.length },
@@ -277,6 +278,8 @@ export function CitizenPortal({ initialTab = 'my_complaints' }: CitizenPortalPro
             <button
               key={tab.id}
               type="button"
+              role="tab"
+              aria-selected={active}
               onClick={() => {
                 setActiveTab(tab.id);
                 setSelectedComplaint(null);
@@ -285,7 +288,7 @@ export function CitizenPortal({ initialTab = 'my_complaints' }: CitizenPortalPro
                 active ? 'bg-white text-[#0F5132] shadow-xs' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <Icon className="w-3.5 h-3.5" />
+              <Icon className="w-3.5 h-3.5" aria-hidden="true" />
               <span>{tab.label}</span>
               {tab.count > 0 && (
                 <span className="font-mono tabular-nums text-[11px] text-slate-500">({tab.count})</span>
@@ -449,8 +452,10 @@ export function CitizenPortal({ initialTab = 'my_complaints' }: CitizenPortalPro
                   </button>
                 </div>
 
-                {gpsStatus === 'ok' && <p className="text-xs font-medium text-emerald-800">{t.gpsSuccess}</p>}
-                {gpsStatus === 'error' && <p className="text-xs font-medium text-orange-700">{t.gpsError}</p>}
+                <div aria-live="polite">
+                  {gpsStatus === 'ok' && <p className="text-xs font-medium text-emerald-800">{t.gpsSuccess}</p>}
+                  {gpsStatus === 'error' && <p className="text-xs font-medium text-orange-700">{t.gpsError}</p>}
+                </div>
 
                 <CivicMap
                   mode="picker"
@@ -781,8 +786,11 @@ export function CitizenPortal({ initialTab = 'my_complaints' }: CitizenPortalPro
             </p>
             <div className="space-y-3">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Full Name</label>
+                <label htmlFor="citizen-profile-name" className="block text-xs font-semibold text-slate-700 mb-1">
+                  Full Name
+                </label>
                 <input
+                  id="citizen-profile-name"
                   type="text"
                   value={nameInput}
                   onChange={(e) => setNameInput(e.target.value)}
@@ -791,8 +799,11 @@ export function CitizenPortal({ initialTab = 'my_complaints' }: CitizenPortalPro
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">{t.fieldPhone}</label>
+                <label htmlFor="citizen-profile-phone" className="block text-xs font-semibold text-slate-700 mb-1">
+                  {t.fieldPhone}
+                </label>
                 <input
+                  id="citizen-profile-phone"
                   type="tel"
                   value={phoneInput}
                   onChange={(e) => setPhoneInput(e.target.value)}
@@ -802,8 +813,11 @@ export function CitizenPortal({ initialTab = 'my_complaints' }: CitizenPortalPro
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Preferred Language</label>
+                <label htmlFor="citizen-profile-lang" className="block text-xs font-semibold text-slate-700 mb-1">
+                  Preferred Language
+                </label>
                 <select
+                  id="citizen-profile-lang"
                   value={language}
                   onChange={(e) =>
                     void updateOwnProfile({ preferredLanguage: e.target.value as LanguageCode })

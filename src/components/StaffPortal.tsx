@@ -21,6 +21,13 @@ import {
   StaffAvailability,
 } from '../types/civic';
 import { compressImageFile } from '../lib/imageUtils';
+import {
+  computeDepartmentStats,
+  computeStaffKpis,
+  DateRangeFilter,
+  filterComplaints,
+  isComplaintOverdue,
+} from '../lib/civicLogic';
 import { CivicMap } from './CivicMap';
 import { CivicPhoto } from './CivicPhoto';
 import { ComplaintTimeline } from './ComplaintTimeline';
@@ -37,15 +44,6 @@ const ALL_CATEGORIES: IssueCategory[] = [
   'toilets',
   'other',
 ];
-
-function isOverdueComplaint(c: Complaint): boolean {
-  return (
-    c.dueAtMs > 0 &&
-    c.dueAtMs < Date.now() &&
-    c.status !== 'resolved' &&
-    c.status !== 'verified_closed'
-  );
-}
 
 export function StaffPortal() {
   const {
@@ -64,6 +62,7 @@ export function StaffPortal() {
   const [catFilter, setCatFilter] = useState<'all' | IssueCategory>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | ComplaintStatus>('all');
   const [priorityFilter, setPriorityFilter] = useState<'all' | ComplaintPriority>('all');
+  const [dateRangeFilter, setDateRangeFilter] = useState<DateRangeFilter>('all');
   const [onlyOverdue, setOnlyOverdue] = useState(false);
   const [onlyDuplicates, setOnlyDuplicates] = useState(false);
 
@@ -101,40 +100,21 @@ export function StaffPortal() {
   };
 
   // KPI calculations
-  const kpis = useMemo(() => {
-    const total = complaints.length;
-    const newlySubmitted = complaints.filter((c) => c.status === 'submitted').length;
-    const pending = complaints.filter((c) =>
-      ['submitted', 'under_review', 'assigned', 'reopened'].includes(c.status)
-    ).length;
-    const inProgress = complaints.filter((c) => c.status === 'in_progress').length;
-    const resolved = complaints.filter((c) =>
-      ['resolved', 'verified_closed'].includes(c.status)
-    ).length;
-    const overdue = complaints.filter(isOverdueComplaint).length;
-    return { total, newlySubmitted, pending, inProgress, resolved, overdue };
-  }, [complaints]);
+  const kpis = useMemo(() => computeStaffKpis(complaints), [complaints]);
 
-  const filteredComplaints = useMemo(() => {
-    return complaints.filter((c) => {
-      if (catFilter !== 'all' && c.category !== catFilter) return false;
-      if (statusFilter !== 'all' && c.status !== statusFilter) return false;
-      if (priorityFilter !== 'all' && c.priority !== priorityFilter) return false;
-      if (onlyOverdue && !isOverdueComplaint(c)) return false;
-      if (onlyDuplicates && !c.duplicateFlag) return false;
-      if (search.trim()) {
-        const q = search.toLowerCase();
-        return (
-          c.complaintId.toLowerCase().includes(q) ||
-          c.title.toLowerCase().includes(q) ||
-          c.location.toLowerCase().includes(q) ||
-          c.area.toLowerCase().includes(q) ||
-          c.assignedWorker.toLowerCase().includes(q)
-        );
-      }
-      return true;
-    });
-  }, [complaints, catFilter, statusFilter, priorityFilter, onlyOverdue, onlyDuplicates, search]);
+  const filteredComplaints = useMemo(
+    () =>
+      filterComplaints(complaints, {
+        search,
+        category: catFilter,
+        status: statusFilter,
+        priority: priorityFilter,
+        dateRange: dateRangeFilter,
+        onlyOverdue,
+        onlyDuplicates,
+      }),
+    [complaints, search, catFilter, statusFilter, priorityFilter, dateRangeFilter, onlyOverdue, onlyDuplicates]
+  );
 
   // Workload summary per staff member derived directly from live complaints + baseline resolved counts
   const staffWorkloads = useMemo(() => {
@@ -143,7 +123,7 @@ export function StaffPortal() {
         (c) => c.assignedStaffId === member.staffId || c.assignedWorker === member.name
       );
       const pending = assigned.filter((c) => !['resolved', 'verified_closed'].includes(c.status)).length;
-      const overdue = assigned.filter(isOverdueComplaint).length;
+      const overdue = assigned.filter((c) => isComplaintOverdue(c)).length;
       const resolvedHere = assigned.filter((c) => ['resolved', 'verified_closed'].includes(c.status)).length;
       return {
         ...member,
@@ -154,15 +134,7 @@ export function StaffPortal() {
     });
   }, [staffList, complaints]);
 
-  const deptWorkloads = useMemo(() => {
-    return DEPARTMENTS.map((dept) => {
-      const items = complaints.filter((c) => c.assignedDepartment === dept);
-      const pending = items.filter((c) => !['resolved', 'verified_closed'].includes(c.status)).length;
-      const overdue = items.filter(isOverdueComplaint).length;
-      const resolved = items.filter((c) => ['resolved', 'verified_closed'].includes(c.status)).length;
-      return { dept, total: items.length, pending, overdue, resolved };
-    });
-  }, [complaints]);
+  const deptWorkloads = useMemo(() => computeDepartmentStats(complaints), [complaints]);
 
   const handleProofUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
@@ -237,7 +209,7 @@ export function StaffPortal() {
               {isSeeding ? 'Loading...' : t.btnLoadSampleData}
             </button>
           )}
-          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl">
+          <div role="tablist" aria-label="Staff portal views" className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl">
             {(
               [
                 { id: 'queue', label: 'Complaint Queue', icon: ClipboardList },
@@ -250,12 +222,14 @@ export function StaffPortal() {
                 <button
                   key={tab.id}
                   type="button"
+                  role="tab"
+                  aria-selected={activeTab === tab.id}
                   onClick={() => setActiveTab(tab.id)}
                   className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
                     activeTab === tab.id ? 'bg-white text-[#0F5132] shadow-xs' : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  <Icon className="w-3.5 h-3.5" />
+                  <Icon className="w-3.5 h-3.5" aria-hidden="true" />
                   {tab.label}
                 </button>
               );
@@ -340,8 +314,12 @@ export function StaffPortal() {
                   <form onSubmit={handleSaveWorkbench} className="space-y-4">
                     <div className="grid grid-cols-2 gap-3">
                       <div>
-                        <label className="block text-xs font-semibold text-slate-700 mb-1">Status</label>
+                        <label htmlFor="workbench-status" className="block text-xs font-semibold text-slate-700 mb-1">
+                          Status
+                        </label>
                         <select
+                          id="workbench-status"
+                          aria-label="Workbench status"
                           value={editStatus}
                           onChange={(e) => setEditStatus(e.target.value as ComplaintStatus)}
                           className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs font-medium bg-white"
@@ -356,8 +334,11 @@ export function StaffPortal() {
                         </select>
                       </div>
                       <div>
-                        <label className="block text-xs font-semibold text-slate-700 mb-1">Priority</label>
+                        <label htmlFor="workbench-priority" className="block text-xs font-semibold text-slate-700 mb-1">
+                          Priority
+                        </label>
                         <select
+                          id="workbench-priority"
                           value={editPriority}
                           onChange={(e) => setEditPriority(e.target.value as ComplaintPriority)}
                           className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs font-medium bg-white"
@@ -372,10 +353,11 @@ export function StaffPortal() {
                     </div>
 
                     <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      <label htmlFor="workbench-dept" className="block text-xs font-semibold text-slate-700 mb-1">
                         Assigned Department
                       </label>
                       <select
+                        id="workbench-dept"
                         value={editDept}
                         onChange={(e) => setEditDept(e.target.value)}
                         className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs font-medium bg-white"
@@ -389,10 +371,11 @@ export function StaffPortal() {
                     </div>
 
                     <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      <label htmlFor="workbench-worker" className="block text-xs font-semibold text-slate-700 mb-1">
                         Assign Field Worker
                       </label>
                       <select
+                        id="workbench-worker"
                         value={editStaffId}
                         onChange={(e) => setEditStaffId(e.target.value)}
                         className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs font-medium bg-white"
@@ -407,10 +390,11 @@ export function StaffPortal() {
                     </div>
 
                     <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      <label htmlFor="workbench-note" className="block text-xs font-semibold text-slate-700 mb-1">
                         Progress Comment (recorded in audit timeline)
                       </label>
                       <textarea
+                        id="workbench-note"
                         rows={2}
                         maxLength={BLUEPRINT_LIMITS.NOTE_MAX}
                         value={editNote}
@@ -563,8 +547,21 @@ export function StaffPortal() {
                 ))}
               </select>
 
+              <select
+                value={dateRangeFilter}
+                onChange={(e) => setDateRangeFilter(e.target.value as DateRangeFilter)}
+                className="px-3 py-2 rounded-lg border border-slate-200 text-xs bg-white text-slate-700"
+                aria-label="Filter by date range"
+              >
+                <option value="all">Date: All time</option>
+                <option value="24h">Last 24 hours</option>
+                <option value="7d">Last 7 days</option>
+                <option value="30d">Last 30 days</option>
+              </select>
+
               <button
                 type="button"
+                aria-pressed={onlyDuplicates}
                 onClick={() => setOnlyDuplicates((p) => !p)}
                 className={`px-3 py-2 rounded-lg border text-xs font-medium whitespace-nowrap ${
                   onlyDuplicates
@@ -597,7 +594,7 @@ export function StaffPortal() {
                     </tr>
                   ) : (
                     filteredComplaints.map((c) => {
-                      const overdue = isOverdueComplaint(c);
+                      const overdue = isComplaintOverdue(c);
                       return (
                         <tr
                           key={c.complaintId}
