@@ -1,0 +1,6 @@
+{
+  "name": "CIVIC CARE",
+  "description": "Crowd-sourced civic issue reporting, transparent municipal tracking, and verified resolution platform.",
+  "requestFramePermissions": ["geolocation", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

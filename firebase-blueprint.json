@@ -1,0 +1,198 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Authenticated user account and profile with private PII isolated to owner and admin.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 150 },
+        "phone": { "type": "string", "maxLength": 25 },
+        "role": { "type": "string", "enum": ["citizen", "staff", "admin"] },
+        "preferredLanguage": { "type": "string", "enum": ["en", "te", "hi", "ta", "kn"] },
+        "department": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "email", "phone", "role", "preferredLanguage", "department", "createdAt", "updatedAt"]
+    },
+    "StaffMember": {
+      "title": "StaffMember",
+      "description": "Municipal field staff profile and workload visibility record (non-PII operational directory).",
+      "type": "object",
+      "properties": {
+        "staffId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "department": {
+          "type": "string",
+          "enum": [
+            "Waste Management",
+            "Roads & Infrastructure",
+            "Drainage & Sewage",
+            "Water Supply",
+            "Street Lighting",
+            "Public Sanitation",
+            "General Civic Works"
+          ]
+        },
+        "zone": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "availability": { "type": "string", "enum": ["available", "busy", "on_leave"] },
+        "activeCount": { "type": "number" },
+        "resolvedCount": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["staffId", "name", "department", "zone", "availability", "activeCount", "resolvedCount", "isActive", "updatedAt"]
+    },
+    "Complaint": {
+      "title": "Complaint",
+      "description": "Crowd-sourced civic issue report with location, status workflow, and verified closure data.",
+      "type": "object",
+      "properties": {
+        "complaintId": { "type": "string", "minLength": 3, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reporterName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "category": {
+          "type": "string",
+          "enum": ["garbage", "roads", "drainage", "water", "streetlight", "cleanliness", "toilets", "other"]
+        },
+        "title": { "type": "string", "minLength": 3, "maxLength": 140 },
+        "description": { "type": "string", "minLength": 5, "maxLength": 1200 },
+        "imageUrls": { "type": "array" },
+        "location": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "area": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"] },
+        "status": {
+          "type": "string",
+          "enum": ["submitted", "under_review", "assigned", "in_progress", "resolved", "verified_closed", "reopened"]
+        },
+        "assignedDepartment": { "type": "string", "maxLength": 80 },
+        "assignedWorker": { "type": "string", "maxLength": 100 },
+        "assignedStaffId": { "type": "string", "maxLength": 128 },
+        "resolutionImages": { "type": "array" },
+        "resolutionDescription": { "type": "string", "maxLength": 1200 },
+        "resolvedBy": { "type": "string", "maxLength": 100 },
+        "verificationStatus": { "type": "string", "enum": ["pending", "awaiting_citizen", "verified", "reopened"] },
+        "citizenFeedback": { "type": "string", "maxLength": 600 },
+        "citizenRating": { "type": "number" },
+        "duplicateFlag": { "type": "boolean" },
+        "isPublic": { "type": "boolean" },
+        "dueAtMs": { "type": "number" },
+        "resolvedAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "complaintId",
+        "userId",
+        "reporterName",
+        "category",
+        "title",
+        "description",
+        "imageUrls",
+        "location",
+        "area",
+        "latitude",
+        "longitude",
+        "priority",
+        "status",
+        "assignedDepartment",
+        "assignedWorker",
+        "assignedStaffId",
+        "resolutionImages",
+        "resolutionDescription",
+        "resolvedBy",
+        "verificationStatus",
+        "citizenFeedback",
+        "citizenRating",
+        "duplicateFlag",
+        "isPublic",
+        "dueAtMs",
+        "resolvedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ComplaintUpdate": {
+      "title": "ComplaintUpdate",
+      "description": "Immutable audit log entry tracking every complaint status change and staff/citizen note.",
+      "type": "object",
+      "properties": {
+        "updateId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "complaintId": { "type": "string", "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "status": {
+          "type": "string",
+          "enum": ["submitted", "under_review", "assigned", "in_progress", "resolved", "verified_closed", "reopened"]
+        },
+        "note": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "actorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "actorRole": { "type": "string", "enum": ["citizen", "staff", "admin"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["updateId", "complaintId", "status", "note", "actorId", "actorName", "actorRole", "createdAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Real-time notification delivered to citizens and staff for complaint events.",
+      "type": "object",
+      "properties": {
+        "notificationId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "complaintId": { "type": "string", "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": {
+          "type": "string",
+          "enum": ["submitted", "assigned", "status_change", "work_started", "resolved", "verification_requested", "reopened", "overdue"]
+        },
+        "message": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "isRead": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["notificationId", "userId", "complaintId", "type", "message", "isRead", "createdAt"]
+    },
+    "ComplaintMedia": {
+      "title": "ComplaintMedia",
+      "description": "Compressed photographic evidence and after-resolution proof stored separately to keep complaint documents compact.",
+      "type": "object",
+      "properties": {
+        "mediaId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "complaintId": { "type": "string", "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kind": { "type": "string", "enum": ["before", "after"] },
+        "dataUrl": { "type": "string", "minLength": 20, "maxLength": 260000 },
+        "isPublic": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["mediaId", "ownerId", "complaintId", "kind", "dataUrl", "isPublic", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "User profiles and RBAC roles with private PII restricted to owner and admin."
+    },
+    "/staff/{staffId}": {
+      "schema": { "$ref": "#/entities/StaffMember" },
+      "description": "Municipal field staff directory and active workload counters."
+    },
+    "/complaints/{complaintId}": {
+      "schema": { "$ref": "#/entities/Complaint" },
+      "description": "Civic issue reports submitted by citizens and managed through verified closure."
+    },
+    "/complaints/{complaintId}/updates/{updateId}": {
+      "schema": { "$ref": "#/entities/ComplaintUpdate" },
+      "description": "Immutable timeline audit trail for every complaint status transition."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "Per-user notifications for submissions, assignments, updates, resolutions, and reopenings."
+    },
+    "/complaint_media/{mediaId}": {
+      "schema": { "$ref": "#/entities/ComplaintMedia" },
+      "description": "Compressed photographic evidence (before/after) linked to civic complaints."
+    }
+  }
+}
