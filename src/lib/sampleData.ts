@@ -1,4 +1,4 @@
-import { CivicNotification, Complaint, StaffMember, UserProfile } from '../types/civic';
+import { AdminAccessRequest, CivicNotification, Complaint, MAIN_ADMIN_EMAIL, StaffMember, UserProfile } from '../types/civic';
 
 export const ASSET_IMAGES = {
   heroCity: '/src/assets/images/hero_civic_city_1796624233260.jpg',
@@ -108,8 +108,8 @@ export const SAMPLE_USERS: UserProfile[] = [
   },
   {
     userId: 'demo_admin_1',
-    name: 'Municipal Commissioner Desk',
-    email: 'commissioner@civiccare.example',
+    name: 'Main Administrator',
+    email: MAIN_ADMIN_EMAIL,
     phone: '+91 40 2322 0011',
     role: 'admin',
     preferredLanguage: 'en',
@@ -117,7 +117,36 @@ export const SAMPLE_USERS: UserProfile[] = [
     createdAtMs: now - 60 * DAY,
     updatedAtMs: now - 1 * HOUR,
   },
+  {
+    userId: 'demo_applicant_1',
+    name: 'Priya Nair (Zonal Inspector)',
+    email: 'priya.zonal@civiccare.example',
+    phone: '+91 98480 77889',
+    role: 'citizen',
+    preferredLanguage: 'en',
+    department: 'Public Sanitation',
+    createdAtMs: now - 2 * DAY,
+    updatedAtMs: now - 3 * HOUR,
+  },
 ];
+
+export function createSampleAdminRequests(): AdminAccessRequest[] {
+  return [
+    {
+      requestId: 'demo_applicant_1',
+      userId: 'demo_applicant_1',
+      name: 'Priya Nair (Zonal Inspector)',
+      email: 'priya.zonal@civiccare.example',
+      department: 'Public Sanitation',
+      reason: 'Assigned as Zonal Commissioner for Central & Lake Zones; requesting admin oversight access.',
+      status: 'pending',
+      reviewedBy: '',
+      reviewNote: '',
+      createdAtMs: now - 3 * HOUR,
+      updatedAtMs: now - 3 * HOUR,
+    },
+  ];
+}
 
 export function createSampleComplaints(ownerUserId = 'demo_citizen_1', ownerName = 'Ananya Sharma'): Complaint[] {
   return [

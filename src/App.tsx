@@ -9,6 +9,7 @@ import { LandingPage } from './components/LandingPage';
 import { CitizenPortal } from './components/CitizenPortal';
 import { TrackComplaintView } from './components/TrackComplaintView';
 import { AuthModal } from './components/AuthModal';
+import { AdminAccessGate } from './components/AdminAccessGate';
 import { AppPortalView } from './types/civic';
 
 const StaffPortal = lazy(() =>
@@ -146,19 +147,7 @@ function CivicAppShell() {
               <AdminPortal />
             </Suspense>
           ) : (
-            <div className="max-w-xl mx-auto px-4 py-16 text-center space-y-4">
-              <h2 className="text-xl font-bold text-slate-900">Administrator Access Required</h2>
-              <p className="text-sm text-slate-600">
-                Sign in with an administrator account or launch the Administrator Demo Sandbox to view citywide analytics and RBAC controls.
-              </p>
-              <button
-                type="button"
-                onClick={() => handleOpenAuth('admin')}
-                className="px-5 py-2.5 rounded-xl bg-[#0F5132] text-white text-sm font-semibold hover:bg-[#0B3D25]"
-              >
-                Open Admin Login
-              </button>
-            </div>
+            <AdminAccessGate onOpenAuth={handleOpenAuth} />
           ))}
       </main>
 

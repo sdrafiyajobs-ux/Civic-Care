@@ -123,6 +123,22 @@ export interface CivicNotification {
   createdAtMs: number;
 }
 
+export type AdminRequestStatus = 'pending' | 'approved' | 'rejected';
+
+export interface AdminAccessRequest {
+  requestId: string;
+  userId: string;
+  name: string;
+  email: string;
+  department: string;
+  reason: string;
+  status: AdminRequestStatus;
+  reviewedBy: string;
+  reviewNote: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
 export type AppPortalView =
   | 'landing'
   | 'citizen'
@@ -149,6 +165,9 @@ export const BLUEPRINT_LIMITS = {
   NOTE_MAX: 600,
   FEEDBACK_MAX: 600,
   NOTIFICATION_MSG_MAX: 400,
+  REASON_MIN: 5,
+  REASON_MAX: 400,
+  REVIEW_NOTE_MAX: 300,
   IMAGE_LIST_MAX: 3,
   IMAGE_URL_MAX: 200,
   MEDIA_DATA_URL_MAX: 260000,
@@ -196,3 +215,4 @@ export const TIMELINE_STAGES: ComplaintStatus[] = [
 ];
 
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'syedshahid1507@gmail.com';
+export const MAIN_ADMIN_EMAIL = BOOTSTRAPPED_ADMIN_EMAIL;

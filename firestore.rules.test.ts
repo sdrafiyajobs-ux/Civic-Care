@@ -43,6 +43,25 @@ describe('Firestore security rules & blueprint contract', () => {
     expect(updateMatches.length).toBeGreaterThanOrEqual(2);
   });
 
+  it('enforces Main Admin authority and blocks secondary admins from escalating to admin', () => {
+    expect(rulesText).toContain('function isMainAdmin()');
+    expect(rulesText).toContain("request.auth.token.email == 'syedshahid1507@gmail.com'");
+    expect(rulesText).toContain("existing().role != 'admin'");
+    expect(rulesText).toContain("incoming().role != 'admin'");
+    expect(rulesText).toContain('allow delete: if isValidId(userId) && isMainAdmin();');
+  });
+
+  it('protects /admin_requests with Main Admin approval gate and strict applicant boundaries', () => {
+    expect(rulesText).toContain('function isValidAdminRequest(data, requestId)');
+    expect(rulesText).toContain('match /admin_requests/{requestId}');
+    expect(rulesText).toContain('allow list: if isMainAdmin();');
+    expect(rulesText).toContain("incoming().status == 'pending'");
+    expect(rulesText).toContain("incoming().status in ['approved', 'rejected']");
+    expect(rulesText).toContain(
+      "incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'reviewNote', 'updatedAt'])"
+    );
+  });
+
   it('aligns blueprint collections and required schema entities with Firestore rules', () => {
     expect(Object.keys(blueprintJson.entities)).toEqual(
       expect.arrayContaining([
@@ -52,12 +71,14 @@ describe('Firestore security rules & blueprint contract', () => {
         'ComplaintUpdate',
         'Notification',
         'ComplaintMedia',
+        'AdminAccessRequest',
       ])
     );
     expect(rulesText).toContain('match /complaints/{complaintId}');
     expect(rulesText).toContain('match /updates/{updateId}');
     expect(rulesText).toContain('match /notifications/{notificationId}');
     expect(rulesText).toContain('match /complaint_media/{mediaId}');
+    expect(rulesText).toContain('match /admin_requests/{requestId}');
   });
 });
 

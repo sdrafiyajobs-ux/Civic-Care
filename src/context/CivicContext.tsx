@@ -1,5 +1,15 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, User as FirebaseUser } from 'firebase/auth';
+import {
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  reload,
+  sendEmailVerification,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  updateProfile,
+  User as FirebaseUser,
+} from 'firebase/auth';
 import {
   collection,
   doc,
@@ -17,9 +27,10 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
+  AdminAccessRequest,
+  AdminRequestStatus,
   AppPortalView,
   BLUEPRINT_LIMITS,
-  BOOTSTRAPPED_ADMIN_EMAIL,
   CivicNotification,
   Complaint,
   ComplaintPriority,
@@ -27,6 +38,7 @@ import {
   ComplaintUpdateEntry,
   IssueCategory,
   LanguageCode,
+  MAIN_ADMIN_EMAIL,
   MunicipalDepartment,
   StaffAvailability,
   StaffMember,
@@ -35,6 +47,7 @@ import {
 } from '../types/civic';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
+  createSampleAdminRequests,
   createSampleComplaints,
   createSampleNotifications,
   SAMPLE_STAFF,
@@ -73,6 +86,16 @@ export interface StaffUpdateInput {
   duplicateFlag?: boolean;
 }
 
+export interface EmailSignUpInput {
+  name: string;
+  email: string;
+  password: string;
+  requestAdminAccess?: boolean;
+  department?: string;
+  reason?: string;
+  targetPortal?: AppPortalView;
+}
+
 interface CivicContextValue {
   // Language
   language: LanguageCode;
@@ -92,9 +115,16 @@ interface CivicContextValue {
   firebaseUser: FirebaseUser | null;
   profile: UserProfile | null;
   effectiveRole: UserRole;
+  isMainAdmin: boolean;
+  emailNeedsVerification: boolean;
   isSignedIn: boolean;
   authError: string | null;
-  signInWithGoogle: (targetPortal?: AppPortalView) => Promise<void>;
+  clearAuthError: () => void;
+  signInWithGoogle: (targetPortal?: AppPortalView) => Promise<boolean>;
+  signInWithEmail: (email: string, password: string, targetPortal?: AppPortalView) => Promise<boolean>;
+  signUpWithEmail: (input: EmailSignUpInput) => Promise<boolean>;
+  resendVerificationEmail: () => Promise<void>;
+  refreshAuthUser: () => Promise<void>;
   logOut: () => Promise<void>;
   updateOwnProfile: (updates: { name?: string; phone?: string; preferredLanguage?: LanguageCode }) => Promise<void>;
 
@@ -103,6 +133,8 @@ interface CivicContextValue {
   staffList: StaffMember[];
   notifications: CivicNotification[];
   allUsers: UserProfile[];
+  adminRequests: AdminAccessRequest[];
+  myAdminRequest: AdminAccessRequest | null;
   loadingData: boolean;
   canSeedLive: boolean;
   isSeeding: boolean;
@@ -120,6 +152,12 @@ interface CivicContextValue {
   updateUserRoleByAdmin: (userId: string, role: UserRole, department?: string) => Promise<void>;
   addStaffMember: (member: Omit<StaffMember, 'staffId' | 'updatedAtMs' | 'isActive'>) => Promise<void>;
   updateStaffAvailability: (staffId: string, availability: StaffAvailability) => Promise<void>;
+  submitAdminAccessRequest: (department: string, reason: string) => Promise<void>;
+  reviewAdminAccessRequest: (
+    requestId: string,
+    decision: 'approved' | 'rejected',
+    reviewNote?: string
+  ) => Promise<void>;
 
   // Tracking helper
   trackedComplaintId: string;
@@ -154,6 +192,45 @@ function makeDocId(prefix: string): string {
   return `${prefix}_${Date.now()}_${rand}`.replace(/[^a-zA-Z0-9_-]/g, '');
 }
 
+function formatAuthError(err: unknown): string {
+  const code = (err as { code?: string })?.code || '';
+  if (code === 'auth/operation-not-allowed') {
+    return 'Email/Password sign-in is not yet enabled in Firebase Console. Enable it under Firebase Console → Authentication → Sign-in method → Email/Password, or use "Continue with Google" right now.';
+  }
+  if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
+    return 'Invalid email or password. If this is your first time using Email/Password, switch to Sign Up to create your password, or use Continue with Google.';
+  }
+  if (code === 'auth/email-already-in-use') {
+    return 'An account with this email already exists. Switch to Sign In with your password or Continue with Google.';
+  }
+  if (code === 'auth/weak-password') {
+    return 'Please choose a stronger password (at least 6 characters).';
+  }
+  if (code === 'auth/invalid-email') {
+    return 'Please enter a valid email address.';
+  }
+  if (code === 'auth/popup-closed-by-user') {
+    return 'Google sign-in window was closed before completing authentication.';
+  }
+  return err instanceof Error ? err.message : 'Authentication failed. Please try again.';
+}
+
+function mapAdminRequestDoc(d: Record<string, unknown>): AdminAccessRequest {
+  return {
+    requestId: String(d.requestId || ''),
+    userId: String(d.userId || ''),
+    name: String(d.name || ''),
+    email: String(d.email || ''),
+    department: String(d.department || 'General Civic Works'),
+    reason: String(d.reason || ''),
+    status: (d.status as AdminRequestStatus) || 'pending',
+    reviewedBy: String(d.reviewedBy || ''),
+    reviewNote: String(d.reviewNote || ''),
+    createdAtMs: tsToMs(d.createdAt),
+    updatedAtMs: tsToMs(d.updatedAt),
+  };
+}
+
 export function CivicProvider({ children }: { children: React.ReactNode }) {
   const [language, setLanguageState] = useState<LanguageCode>(() => {
     const saved = localStorage.getItem('civic_care_lang') as LanguageCode | null;
@@ -172,6 +249,8 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
   const [liveStaff, setLiveStaff] = useState<StaffMember[]>([]);
   const [liveNotifications, setLiveNotifications] = useState<CivicNotification[]>([]);
   const [liveUsers, setLiveUsers] = useState<UserProfile[]>([]);
+  const [liveAdminRequests, setLiveAdminRequests] = useState<AdminAccessRequest[]>([]);
+  const [liveMyAdminRequest, setLiveMyAdminRequest] = useState<AdminAccessRequest | null>(null);
   const [loadingData, setLoadingData] = useState(false);
   const [canSeedLive, setCanSeedLive] = useState(false);
   const [isSeeding, setIsSeeding] = useState(false);
@@ -183,6 +262,9 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
     createSampleNotifications()
   );
   const [sandboxUsers, setSandboxUsers] = useState<UserProfile[]>(() => SAMPLE_USERS);
+  const [sandboxAdminRequests, setSandboxAdminRequests] = useState<AdminAccessRequest[]>(() =>
+    createSampleAdminRequests()
+  );
 
   // Media cache (mediaId -> dataUrl)
   const mediaCacheRef = useRef<Record<string, string>>({});
@@ -196,8 +278,10 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
     if (toastTimerRef.current) {
       window.clearTimeout(toastTimerRef.current);
     }
-    toastTimerRef.current = window.setTimeout(() => setToastMessage(null), 4200);
+    toastTimerRef.current = window.setTimeout(() => setToastMessage(null), 4500);
   }, []);
+
+  const clearAuthError = useCallback(() => setAuthError(null), []);
 
   // Keep HTML document lang attribute synchronized for assistive technologies
   useEffect(() => {
@@ -208,7 +292,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
     (lang: LanguageCode) => {
       setLanguageState(lang);
       localStorage.setItem('civic_care_lang', lang);
-      if (firebaseUser && !isSandboxMode && profile) {
+      if (firebaseUser?.emailVerified && !isSandboxMode && profile) {
         const ref = doc(db, 'users', firebaseUser.uid);
         void updateDoc(ref, {
           preferredLanguage: lang,
@@ -221,7 +305,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
     [firebaseUser, isSandboxMode, profile]
   );
 
-  // Listen to Firebase Auth state
+  // Listen to Firebase Auth state & sync user profile
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
@@ -231,28 +315,50 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         setLiveNotifications([]);
         setLiveStaff([]);
         setLiveUsers([]);
+        setLiveAdminRequests([]);
+        setLiveMyAdminRequest(null);
         setCanSeedLive(false);
         setAuthReady(true);
         return;
       }
 
       setIsSandboxMode(false);
+      const isMain =
+        user.emailVerified && user.email?.toLowerCase() === MAIN_ADMIN_EMAIL.toLowerCase();
+
+      // If email/password user hasn't verified email yet, keep a lightweight local profile
+      // until email verification completes (Firestore write rules require email_verified == true).
+      if (!user.emailVerified) {
+        setProfile({
+          userId: user.uid,
+          name: clampText(user.displayName || user.email?.split('@')[0] || 'User', BLUEPRINT_LIMITS.NAME_MAX),
+          email: clampText(user.email || 'user@civiccare.local', BLUEPRINT_LIMITS.EMAIL_MAX),
+          phone: clampText(user.phoneNumber || '', BLUEPRINT_LIMITS.PHONE_MAX),
+          role: 'citizen',
+          preferredLanguage: language,
+          department: '',
+          createdAtMs: Date.now(),
+          updatedAtMs: Date.now(),
+        });
+        setAuthReady(true);
+        return;
+      }
+
       const userRef = doc(db, 'users', user.uid);
       try {
         const snap = await getDoc(userRef);
-        const isBootAdmin =
-          user.emailVerified && user.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
 
         if (snap.exists()) {
           const d = snap.data();
+          const loadedRole: UserRole = isMain ? 'admin' : (d.role as UserRole);
           const loadedProfile: UserProfile = {
             userId: d.userId,
             name: d.name,
             email: d.email,
             phone: d.phone || '',
-            role: isBootAdmin ? 'admin' : (d.role as UserRole),
+            role: loadedRole,
             preferredLanguage: (d.preferredLanguage as LanguageCode) || 'en',
-            department: d.department || '',
+            department: d.department || (isMain ? 'General Civic Works' : ''),
             createdAtMs: tsToMs(d.createdAt),
             updatedAtMs: tsToMs(d.updatedAt),
           };
@@ -260,8 +366,16 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
           if (loadedProfile.preferredLanguage in TRANSLATIONS) {
             setLanguageState(loadedProfile.preferredLanguage);
           }
+          // Ensure Main Admin's stored role document is always synchronized to 'admin'
+          if (isMain && d.role !== 'admin') {
+            await updateDoc(userRef, {
+              role: 'admin',
+              department: d.department || 'General Civic Works',
+              updatedAt: serverTimestamp(),
+            }).catch(() => {});
+          }
         } else {
-          const initialRole: UserRole = isBootAdmin ? 'admin' : 'citizen';
+          const initialRole: UserRole = isMain ? 'admin' : 'citizen';
           const newProfilePayload = {
             userId: user.uid,
             name: clampText(user.displayName || user.email?.split('@')[0] || 'Citizen User', BLUEPRINT_LIMITS.NAME_MAX),
@@ -290,24 +404,74 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
     return unsubscribe;
   }, [language]);
 
+  const isMainAdmin = useMemo(() => {
+    if (isSandboxMode) return sandboxRole === 'admin';
+    return Boolean(
+      firebaseUser?.emailVerified &&
+        firebaseUser.email?.toLowerCase() === MAIN_ADMIN_EMAIL.toLowerCase()
+    );
+  }, [isSandboxMode, sandboxRole, firebaseUser]);
+
+  const emailNeedsVerification = Boolean(firebaseUser && !firebaseUser.emailVerified && !isSandboxMode);
+
   const effectiveRole: UserRole = useMemo(() => {
     if (isSandboxMode) return sandboxRole;
-    if (
-      firebaseUser?.emailVerified &&
-      firebaseUser.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()
-    ) {
-      return 'admin';
-    }
+    if (isMainAdmin) return 'admin';
     return profile?.role || 'citizen';
-  }, [isSandboxMode, sandboxRole, firebaseUser, profile]);
+  }, [isSandboxMode, sandboxRole, isMainAdmin, profile]);
 
   const isSignedIn = Boolean(firebaseUser) || isSandboxMode;
 
   // Live Firestore subscriptions (strictly gated on authReady && firebaseUser && !isSandboxMode)
   const uid = firebaseUser?.uid || null;
+  const isVerifiedLive = Boolean(firebaseUser?.emailVerified);
+
   useEffect(() => {
     if (!authReady || !uid || isSandboxMode) return;
     setLoadingData(true);
+
+    // 0. Live listener on own user profile so Main Admin approval/revocation unlocks/locks Admin Portal instantly
+    const unsubOwnProfile = onSnapshot(
+      doc(db, 'users', uid),
+      (docSnap) => {
+        if (!docSnap.exists()) return;
+        const d = docSnap.data();
+        const nextRole: UserRole =
+          firebaseUser?.emailVerified &&
+          firebaseUser.email?.toLowerCase() === MAIN_ADMIN_EMAIL.toLowerCase()
+            ? 'admin'
+            : (d.role as UserRole);
+        setProfile({
+          userId: d.userId,
+          name: d.name,
+          email: d.email,
+          phone: d.phone || '',
+          role: nextRole,
+          preferredLanguage: (d.preferredLanguage as LanguageCode) || 'en',
+          department: d.department || '',
+          createdAtMs: tsToMs(d.createdAt),
+          updatedAtMs: tsToMs(d.updatedAt),
+        });
+      },
+      () => {
+        // Ignore transient profile snapshot errors before initial doc write
+      }
+    );
+
+    // 0b. Live listener on own admin access request status (pending / approved / rejected)
+    const unsubMyRequest = onSnapshot(
+      doc(db, 'admin_requests', uid),
+      (docSnap) => {
+        if (!docSnap.exists()) {
+          setLiveMyAdminRequest(null);
+          return;
+        }
+        setLiveMyAdminRequest(mapAdminRequestDoc(docSnap.data() as Record<string, unknown>));
+      },
+      () => {
+        setLiveMyAdminRequest(null);
+      }
+    );
 
     // 1. Public/all civic complaints (explicit where('isPublic', '==', true) enforces rule compliance)
     const complaintsQuery = query(
@@ -417,15 +581,17 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
     );
 
     return () => {
+      unsubOwnProfile();
+      unsubMyRequest();
       unsubComplaints();
       unsubStaff();
       unsubNotifs();
     };
-  }, [authReady, uid, isSandboxMode]);
+  }, [authReady, uid, isSandboxMode, firebaseUser?.email, firebaseUser?.emailVerified]);
 
-  // Admin-only one-time loads (users directory + seed sentinel check)
+  // Admin-only loads (users directory + seed sentinel check)
   useEffect(() => {
-    if (!authReady || !uid || isSandboxMode || effectiveRole !== 'admin') return;
+    if (!authReady || !uid || isSandboxMode || effectiveRole !== 'admin' || !isVerifiedLive) return;
 
     let cancelled = false;
     async function loadAdminExtras() {
@@ -460,10 +626,36 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [authReady, uid, isSandboxMode, effectiveRole]);
+  }, [authReady, uid, isSandboxMode, effectiveRole, isVerifiedLive]);
+
+  // Main Admin live subscription to all admin signup approval requests
+  useEffect(() => {
+    if (!authReady || !uid || isSandboxMode || !isMainAdmin) {
+      setLiveAdminRequests([]);
+      return;
+    }
+    const reqQuery = query(
+      collection(db, 'admin_requests'),
+      orderBy('createdAt', 'desc'),
+      limit(50)
+    );
+    const unsub = onSnapshot(
+      reqQuery,
+      (snap) => {
+        const list = snap.docs.map((docSnap) =>
+          mapAdminRequestDoc(docSnap.data() as Record<string, unknown>)
+        );
+        setLiveAdminRequests(list);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'admin_requests');
+      }
+    );
+    return unsub;
+  }, [authReady, uid, isSandboxMode, isMainAdmin]);
 
   const signInWithGoogle = useCallback(
-    async (targetPortal?: AppPortalView) => {
+    async (targetPortal?: AppPortalView): Promise<boolean> => {
       setAuthError(null);
       try {
         await signInWithPopup(auth, googleProvider);
@@ -473,14 +665,155 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         } else {
           setPortalView('citizen');
         }
-        showToast('Signed in successfully with Firebase Authentication.');
+        showToast('Signed in successfully with Google.');
+        return true;
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Sign-in cancelled or failed.';
-        setAuthError(msg);
+        setAuthError(formatAuthError(err));
+        return false;
       }
     },
     [showToast]
   );
+
+  const signInWithEmail = useCallback(
+    async (email: string, password: string, targetPortal?: AppPortalView): Promise<boolean> => {
+      setAuthError(null);
+      try {
+        const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+        setIsSandboxMode(false);
+        if (targetPortal) {
+          setPortalView(targetPortal);
+        } else {
+          setPortalView('citizen');
+        }
+        if (!cred.user.emailVerified) {
+          showToast('Signed in. Please verify your email address to activate full Cloud Firestore access.');
+        } else {
+          showToast('Signed in successfully.');
+        }
+        return true;
+      } catch (err) {
+        setAuthError(formatAuthError(err));
+        return false;
+      }
+    },
+    [showToast]
+  );
+
+  const signUpWithEmail = useCallback(
+    async (input: EmailSignUpInput): Promise<boolean> => {
+      setAuthError(null);
+      const cleanName = clampText(input.name || input.email.split('@')[0], BLUEPRINT_LIMITS.NAME_MAX);
+      const cleanEmail = input.email.trim();
+      try {
+        const cred = await createUserWithEmailAndPassword(auth, cleanEmail, input.password);
+        if (cleanName) {
+          await updateProfile(cred.user, { displayName: cleanName }).catch(() => {});
+        }
+        await sendEmailVerification(cred.user).catch(() => {});
+
+        // Persist pending admin request draft locally until email is verified
+        if (
+          input.requestAdminAccess &&
+          cleanEmail.toLowerCase() !== MAIN_ADMIN_EMAIL.toLowerCase()
+        ) {
+          localStorage.setItem(
+            `civic_pending_admin_req_${cred.user.uid}`,
+            JSON.stringify({
+              department: clampText(input.department || 'General Civic Works', BLUEPRINT_LIMITS.AREA_MAX),
+              reason: clampText(
+                input.reason || 'Requesting municipal administrator dashboard access.',
+                BLUEPRINT_LIMITS.REASON_MAX
+              ),
+            })
+          );
+        }
+
+        setIsSandboxMode(false);
+        setPortalView(input.targetPortal || (input.requestAdminAccess ? 'admin' : 'citizen'));
+        showToast(
+          'Account created! A verification email has been sent—verify your email to activate your account.'
+        );
+        return true;
+      } catch (err) {
+        setAuthError(formatAuthError(err));
+        return false;
+      }
+    },
+    [showToast]
+  );
+
+  const resendVerificationEmail = useCallback(async () => {
+    if (!auth.currentUser) return;
+    try {
+      await sendEmailVerification(auth.currentUser);
+      showToast('Verification link sent to your email address.');
+    } catch (err) {
+      setAuthError(formatAuthError(err));
+    }
+  }, [showToast]);
+
+  const refreshAuthUser = useCallback(async () => {
+    if (!auth.currentUser) return;
+    try {
+      await reload(auth.currentUser);
+      const refreshed = auth.currentUser;
+      setFirebaseUser({ ...refreshed } as FirebaseUser);
+      if (refreshed.emailVerified) {
+        const isMain = refreshed.email?.toLowerCase() === MAIN_ADMIN_EMAIL.toLowerCase();
+        const userRef = doc(db, 'users', refreshed.uid);
+        const snap = await getDoc(userRef);
+        if (!snap.exists()) {
+          const initialRole: UserRole = isMain ? 'admin' : 'citizen';
+          await setDoc(userRef, {
+            userId: refreshed.uid,
+            name: clampText(refreshed.displayName || refreshed.email?.split('@')[0] || 'User', BLUEPRINT_LIMITS.NAME_MAX),
+            email: clampText(refreshed.email || 'user@civiccare.local', BLUEPRINT_LIMITS.EMAIL_MAX),
+            phone: clampText(refreshed.phoneNumber || '', BLUEPRINT_LIMITS.PHONE_MAX),
+            role: initialRole,
+            preferredLanguage: language,
+            department: initialRole === 'admin' ? 'General Civic Works' : '',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        // Auto-submit queued admin request if user signed up requesting Admin access
+        const pendingKey = `civic_pending_admin_req_${refreshed.uid}`;
+        const rawPending = localStorage.getItem(pendingKey);
+        if (rawPending && !isMain) {
+          try {
+            const parsed = JSON.parse(rawPending) as { department?: string; reason?: string };
+            await setDoc(doc(db, 'admin_requests', refreshed.uid), {
+              requestId: refreshed.uid,
+              userId: refreshed.uid,
+              name: clampText(refreshed.displayName || refreshed.email?.split('@')[0] || 'Admin Applicant', BLUEPRINT_LIMITS.NAME_MAX),
+              email: clampText(refreshed.email || 'applicant@civiccare.local', BLUEPRINT_LIMITS.EMAIL_MAX),
+              department: clampText(parsed.department || 'General Civic Works', BLUEPRINT_LIMITS.AREA_MAX),
+              reason: clampText(
+                parsed.reason || 'Requesting municipal administrator oversight access.',
+                BLUEPRINT_LIMITS.REASON_MAX
+              ),
+              status: 'pending',
+              reviewedBy: '',
+              reviewNote: '',
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            localStorage.removeItem(pendingKey);
+            showToast('Email verified and Admin Access Request sent to Main Admin for approval.');
+            return;
+          } catch {
+            // Fall through to normal verified toast
+          }
+        }
+        showToast('Email verified! Your account is now active.');
+      } else {
+        showToast('Email is not verified yet. Please click the verification link in your inbox first.');
+      }
+    } catch (err) {
+      setAuthError(formatAuthError(err));
+    }
+  }, [language, showToast]);
 
   const logOut = useCallback(async () => {
     setIsSandboxMode(false);
@@ -657,12 +990,209 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
   const staffList = isSandboxMode ? sandboxStaff : liveStaff;
   const notifications = isSandboxMode ? sandboxNotifications : liveNotifications;
   const allUsers = isSandboxMode ? sandboxUsers : liveUsers;
+  const adminRequests = isSandboxMode ? sandboxAdminRequests : liveAdminRequests;
 
   const currentActorProfile: UserProfile | null = useMemo(() => {
     if (!isSandboxMode) return profile;
     const match = sandboxUsers.find((u) => u.role === sandboxRole);
     return match || sandboxUsers[0];
   }, [isSandboxMode, profile, sandboxUsers, sandboxRole]);
+
+  const myAdminRequest = useMemo(() => {
+    if (!isSandboxMode) return liveMyAdminRequest;
+    const actorId = currentActorProfile?.userId;
+    if (!actorId) return null;
+    return sandboxAdminRequests.find((r) => r.userId === actorId) || null;
+  }, [isSandboxMode, liveMyAdminRequest, currentActorProfile, sandboxAdminRequests]);
+
+  const submitAdminAccessRequest = useCallback(
+    async (department: string, reason: string) => {
+      const cleanDept = clampText(department || 'General Civic Works', BLUEPRINT_LIMITS.AREA_MAX);
+      const cleanReason = clampText(reason, BLUEPRINT_LIMITS.REASON_MAX);
+      if (cleanReason.length < BLUEPRINT_LIMITS.REASON_MIN) {
+        throw new Error(`Please explain your administrative role (at least ${BLUEPRINT_LIMITS.REASON_MIN} characters).`);
+      }
+
+      if (isSandboxMode) {
+        const actor = currentActorProfile || sandboxUsers[0];
+        const nowMs = Date.now();
+        const nextReq: AdminAccessRequest = {
+          requestId: actor.userId,
+          userId: actor.userId,
+          name: actor.name,
+          email: actor.email,
+          department: cleanDept,
+          reason: cleanReason,
+          status: 'pending',
+          reviewedBy: '',
+          reviewNote: '',
+          createdAtMs: nowMs,
+          updatedAtMs: nowMs,
+        };
+        setSandboxAdminRequests((prev) => [
+          nextReq,
+          ...prev.filter((r) => r.userId !== actor.userId),
+        ]);
+        showToast(`Admin access request sent to Main Admin (${MAIN_ADMIN_EMAIL}) for approval.`);
+        return;
+      }
+
+      if (!firebaseUser || !firebaseUser.emailVerified || !profile) {
+        throw new Error('Please sign in with a verified email before requesting Admin access.');
+      }
+
+      const reqRef = doc(db, 'admin_requests', firebaseUser.uid);
+      const path = `admin_requests/${firebaseUser.uid}`;
+      try {
+        const existingSnap = await getDoc(reqRef);
+        if (existingSnap.exists()) {
+          const existingStatus = existingSnap.data().status as AdminRequestStatus;
+          if (existingStatus === 'pending') {
+            showToast('Your Admin access request is already pending Main Admin review.');
+            return;
+          }
+          if (existingStatus === 'rejected') {
+            await updateDoc(reqRef, {
+              department: cleanDept,
+              reason: cleanReason,
+              status: 'pending',
+              reviewedBy: '',
+              reviewNote: '',
+              updatedAt: serverTimestamp(),
+            });
+            showToast('Revised Admin access request sent to Main Admin for review.');
+            return;
+          }
+          return;
+        }
+
+        await setDoc(reqRef, {
+          requestId: firebaseUser.uid,
+          userId: firebaseUser.uid,
+          name: clampText(profile.name, BLUEPRINT_LIMITS.NAME_MAX),
+          email: clampText(profile.email, BLUEPRINT_LIMITS.EMAIL_MAX),
+          department: cleanDept,
+          reason: cleanReason,
+          status: 'pending',
+          reviewedBy: '',
+          reviewNote: '',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        showToast(`Admin access request submitted. Waiting for Main Admin (${MAIN_ADMIN_EMAIL}) approval.`);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, path);
+      }
+    },
+    [isSandboxMode, currentActorProfile, sandboxUsers, firebaseUser, profile, showToast]
+  );
+
+  const reviewAdminAccessRequest = useCallback(
+    async (requestId: string, decision: 'approved' | 'rejected', reviewNote = '') => {
+      if (!isMainAdmin) {
+        throw new Error('Only the Main Administrator can approve or reject admin access requests.');
+      }
+
+      const cleanNote = clampText(
+        reviewNote ||
+          (decision === 'approved'
+            ? 'Approved by Main Administrator.'
+            : 'Access request rejected by Main Administrator.'),
+        BLUEPRINT_LIMITS.REVIEW_NOTE_MAX
+      );
+      const reviewerLabel = profile?.email || MAIN_ADMIN_EMAIL;
+
+      if (isSandboxMode) {
+        const nowMs = Date.now();
+        setSandboxAdminRequests((prev) =>
+          prev.map((r) =>
+            r.requestId === requestId
+              ? {
+                  ...r,
+                  status: decision,
+                  reviewedBy: reviewerLabel,
+                  reviewNote: cleanNote,
+                  updatedAtMs: nowMs,
+                }
+              : r
+          )
+        );
+        setSandboxUsers((prev) =>
+          prev.map((u) =>
+            u.userId === requestId
+              ? {
+                  ...u,
+                  role: decision === 'approved' ? 'admin' : 'citizen',
+                  updatedAtMs: nowMs,
+                }
+              : u
+          )
+        );
+        showToast(
+          decision === 'approved'
+            ? 'Admin access approved. The user can now view all Admin Portal data.'
+            : 'Admin access request rejected. Admin Portal data remains hidden for this account.'
+        );
+        return;
+      }
+
+      if (!firebaseUser) return;
+      const reqPath = `admin_requests/${requestId}`;
+      try {
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'admin_requests', requestId), {
+          status: decision,
+          reviewedBy: clampText(reviewerLabel, BLUEPRINT_LIMITS.EMAIL_MAX),
+          reviewNote: cleanNote,
+          updatedAt: serverTimestamp(),
+        });
+
+        const targetUserRef = doc(db, 'users', requestId);
+        const targetUserSnap = await getDoc(targetUserRef);
+        if (targetUserSnap.exists()) {
+          batch.update(targetUserRef, {
+            role: decision === 'approved' ? 'admin' : 'citizen',
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        const notifId = makeDocId('notif');
+        batch.set(doc(db, 'notifications', notifId), {
+          notificationId: notifId,
+          userId: requestId,
+          complaintId: 'ADMIN-ACCESS',
+          type: 'status_change',
+          message: clampText(
+            decision === 'approved'
+              ? `Your Admin access request was approved by Main Admin (${MAIN_ADMIN_EMAIL}). You can now open the Admin Portal.`
+              : `Your Admin access request was rejected by Main Admin. ${cleanNote}`,
+            BLUEPRINT_LIMITS.NOTIFICATION_MSG_MAX
+          ),
+          isRead: false,
+          createdAt: serverTimestamp(),
+        });
+
+        await batch.commit();
+
+        setLiveUsers((prev) =>
+          prev.map((u) =>
+            u.userId === requestId
+              ? { ...u, role: decision === 'approved' ? 'admin' : 'citizen', updatedAtMs: Date.now() }
+              : u
+          )
+        );
+
+        showToast(
+          decision === 'approved'
+            ? 'Approved! User now has full Administrator access.'
+            : 'Rejected! User will not have access to Admin data.'
+        );
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, reqPath);
+      }
+    },
+    [isMainAdmin, profile, isSandboxMode, firebaseUser, showToast]
+  );
 
   const submitComplaint = useCallback(
     async (input: CreateComplaintInput): Promise<Complaint> => {
@@ -1340,6 +1870,16 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
 
   const updateUserRoleByAdmin = useCallback(
     async (userId: string, role: UserRole, department = '') => {
+      const targetUser = allUsers.find((u) => u.userId === userId);
+      if (targetUser?.email.toLowerCase() === MAIN_ADMIN_EMAIL.toLowerCase() && role !== 'admin') {
+        showToast('Main Administrator role cannot be downgraded.');
+        return;
+      }
+      if (!isMainAdmin && (role === 'admin' || targetUser?.role === 'admin')) {
+        showToast('Only the Main Administrator can grant or revoke Admin roles.');
+        return;
+      }
+
       if (isSandboxMode) {
         setSandboxUsers((prev) =>
           prev.map((u) => (u.userId === userId ? { ...u, role, department, updatedAtMs: Date.now() } : u))
@@ -1362,7 +1902,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         handleFirestoreError(error, OperationType.UPDATE, `users/${userId}`);
       }
     },
-    [isSandboxMode, firebaseUser, effectiveRole, showToast]
+    [allUsers, isMainAdmin, isSandboxMode, firebaseUser, effectiveRole, showToast]
   );
 
   const addStaffMember = useCallback(
@@ -1433,15 +1973,24 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
     firebaseUser,
     profile: currentActorProfile,
     effectiveRole,
+    isMainAdmin,
+    emailNeedsVerification,
     isSignedIn,
     authError,
+    clearAuthError,
     signInWithGoogle,
+    signInWithEmail,
+    signUpWithEmail,
+    resendVerificationEmail,
+    refreshAuthUser,
     logOut,
     updateOwnProfile,
     complaints,
     staffList,
     notifications,
     allUsers,
+    adminRequests,
+    myAdminRequest,
     loadingData,
     canSeedLive,
     isSeeding,
@@ -1457,6 +2006,8 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
     updateUserRoleByAdmin,
     addStaffMember,
     updateStaffAvailability,
+    submitAdminAccessRequest,
+    reviewAdminAccessRequest,
     trackedComplaintId,
     setTrackedComplaintId,
     toastMessage,

@@ -14,7 +14,7 @@ export function TopNav({ onOpenAuth, onQuickReport }: TopNavProps) {
 
   const navigate = (target: AppPortalView) => {
     setMobileOpen(false);
-    if (target === 'landing' || target === 'track') {
+    if (target === 'landing' || target === 'track' || target === 'admin') {
       setPortalView(target);
       return;
     }
@@ -24,10 +24,6 @@ export function TopNav({ onOpenAuth, onQuickReport }: TopNavProps) {
     }
     if (target === 'staff' && effectiveRole === 'citizen') {
       onOpenAuth('staff');
-      return;
-    }
-    if (target === 'admin' && effectiveRole !== 'admin') {
-      onOpenAuth('admin');
       return;
     }
     setPortalView(target);

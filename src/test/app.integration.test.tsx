@@ -10,12 +10,17 @@ vi.mock('../lib/firebase', () => ({
 }));
 
 vi.mock('firebase/auth', () => ({
+  createUserWithEmailAndPassword: vi.fn(),
   onAuthStateChanged: (_auth: unknown, cb: (user: null) => void) => {
     cb(null);
     return () => {};
   },
+  reload: vi.fn(),
+  sendEmailVerification: vi.fn(),
+  signInWithEmailAndPassword: vi.fn(),
   signInWithPopup: vi.fn(),
   signOut: vi.fn(),
+  updateProfile: vi.fn(),
 }));
 
 vi.mock('firebase/firestore', () => ({
@@ -32,6 +37,7 @@ vi.mock('firebase/firestore', () => ({
   setDoc: vi.fn(),
   updateDoc: vi.fn(),
   where: vi.fn(),
+  writeBatch: vi.fn(() => ({ set: vi.fn(), update: vi.fn(), commit: vi.fn() })),
 }));
 
 vi.mock('@vis.gl/react-google-maps', () => ({
@@ -177,5 +183,61 @@ describe('CIVIC CARE end-to-end UI workflows', () => {
         screen.queryByText(/Verified Closure Policy: Please upload an after-resolution photo/i)
       ).not.toBeInTheDocument();
     });
+  });
+
+  it('displays full Admin Portal overview (solved issues + workers) and Main Admin approval controls', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    // Open Admin page via top navigation and launch Admin Demo Sandbox
+    await user.click(screen.getByRole('button', { name: 'Admin' }));
+    expect(screen.getByText('Administrator Portal Access')).toBeInTheDocument();
+    expect(screen.queryByText('How Civic Issues Are Solved')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Explore Admin Demo Sandbox' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: /How Civic Issues Are Solved/i })).toBeInTheDocument();
+    });
+    expect(screen.getByRole('heading', { name: /How Municipal Workers Are Working/i })).toBeInTheDocument();
+    expect(screen.getAllByText('Main Admin').length).toBeGreaterThan(0);
+
+    // Open Admin Approvals tab and approve pending applicant Priya Nair
+    await user.click(screen.getByRole('tab', { name: /Admin Approvals/i }));
+    expect(screen.getByText(/Priya Nair/i)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Approve Admin Access' }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/No pending admin requests/i)).toBeInTheDocument();
+    });
+    expect(screen.getAllByText('Approved').length).toBeGreaterThan(0);
+  });
+
+  it('blocks non-admin citizens from Admin Portal data and requires Main Admin permission', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    // Enter Citizen Demo Sandbox
+    await user.click(screen.getAllByRole('button', { name: 'Citizen Login' })[0]);
+    await user.click(screen.getByRole('button', { name: /Citizen\s*Report & verify/i }));
+
+    // Attempt to open Admin portal as a citizen
+    await user.click(screen.getByRole('button', { name: 'Admin' }));
+
+    expect(screen.getByText('Request Administrator Approval')).toBeInTheDocument();
+    expect(screen.queryByText('How Civic Issues Are Solved')).not.toBeInTheDocument();
+    expect(screen.queryByText('How Municipal Workers Are Working')).not.toBeInTheDocument();
+
+    // Submit an Admin approval request
+    await user.type(
+      screen.getByLabelText(/Why do you need Administrator access/i),
+      'Appointed Ward 07 Civic Oversight Coordinator requiring audit visibility.'
+    );
+    await user.click(screen.getByRole('button', { name: 'Request Main Admin Approval' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Waiting for Main Admin Permission')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('How Civic Issues Are Solved')).not.toBeInTheDocument();
   });
 });

@@ -167,6 +167,37 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["mediaId", "ownerId", "complaintId", "kind", "dataUrl", "isPublic", "createdAt"]
+    },
+    "AdminAccessRequest": {
+      "title": "AdminAccessRequest",
+      "description": "Access request submitted by a new administrator awaiting explicit Main Admin approval or rejection.",
+      "type": "object",
+      "properties": {
+        "requestId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 150 },
+        "department": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "reason": { "type": "string", "minLength": 5, "maxLength": 400 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "reviewedBy": { "type": "string", "maxLength": 150 },
+        "reviewNote": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "requestId",
+        "userId",
+        "name",
+        "email",
+        "department",
+        "reason",
+        "status",
+        "reviewedBy",
+        "reviewNote",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -193,6 +224,10 @@
     "/complaint_media/{mediaId}": {
       "schema": { "$ref": "#/entities/ComplaintMedia" },
       "description": "Compressed photographic evidence (before/after) linked to civic complaints."
+    },
+    "/admin_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/AdminAccessRequest" },
+      "description": "Admin signup approval requests reviewed exclusively by the Main Admin."
     }
   }
 }

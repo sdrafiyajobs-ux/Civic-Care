@@ -12,6 +12,7 @@
 5. **Relational Sync (Master Gate)**: Subcollection `/complaints/{complaintId}/updates/{updateId}` validates that the parent complaint exists and matches `complaintId`, and enforces `actorId == request.auth.uid`. Updates are append-only (immutable, non-deletable by non-admins).
 6. **Notification Scoping**: Users can only read/list notifications where `resource.data.userId == request.auth.uid` (or admin), and can only update `isRead` on their own notifications.
 7. **Media Sizing & Compact Docs**: Uploaded photos are compressed and stored in `/complaint_media/{mediaId}` capped at 260,000 characters, keeping `/complaints/{complaintId}` documents small and bounded.
+8. **Main Admin Approval Gate (`/admin_requests/{requestId}`)**: Only the Main Admin (`syedshahid1507@gmail.com` with `email_verified == true`) can list, approve, or reject admin access requests or promote any user to `role == 'admin'`. Applicants may only create a `pending` request for their own UID (`requestId == request.auth.uid`), read their own request, or resubmit after rejection. Rejected or pending applicants never gain admin access to data.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads (Must Return PERMISSION_DENIED)
 
@@ -26,4 +27,4 @@
 9. **Client Timestamp Forgery**: Citizen creates a complaint with a backdated `createdAt` != `request.time`.
 10. **Path Variable ID Poisoning**: Attacker writes to `/complaints/bad$$id..with/spaces` or a 200-char ID.
 11. **Unverified Admin Email Spoofing**: Account with `email == "syedshahid1507@gmail.com"` and `email_verified == false` attempts admin write.
-12. **Cross-User Notification Scraping**: Citizen A attempts `list` on `/notifications` without scoping to `userId == request.auth.uid` or attempts to read Citizen B's notification.
+12. **Self-Approving Admin Request / Secondary Admin Escalation**: Applicant creates `/admin_requests/{uid}` with `status: "approved"`, or updates their own request to `status: "approved"`, or a non-Main Admin tries to list `/admin_requests` or promote another user to `admin`.
